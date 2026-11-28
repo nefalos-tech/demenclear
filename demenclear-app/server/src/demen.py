@@ -318,15 +318,20 @@ def daily_report() -> Dict[str, Any]:
     for e in events:
         if e["type"] == "alert":
             alerts.append([e, None])
-        elif e["type"] == "ack" and alerts and alerts[-1][1] is None:
-            alerts[-1][1] = e
+        elif e["type"] == "ack":
+            for pair in alerts:
+                if pair[1] is None:
+                    pair[1] = e
     for a, end in alerts:
-        reason = a["text"].split(": ", 1)[-1]
-        how = "still open" if end is None else ("false alarm" if "false alarm" in end["text"] else "family went to him")
+        reason = a["text"].split(": ", 1)[-1].rstrip(".")
+        if end is None:
+            how = "still open" if state["mode"] == "ALERT" else "closed"
+        else:
+            how = "false alarm" if "false alarm" in end["text"] else "family went to him"
         lines.append(f"{_hhmm(a['ts'])} alert: {reason} ({how}).")
     facts = [e["text"].replace("Remembered: ", "") for e in events if e["type"] == "note"]
     if facts:
-        lines.append(f"Facts remembered ({len(facts)}): " + "; ".join(facts[-5:]) + ".")
+        lines.append(f"Facts remembered ({len(facts)}): " + "; ".join(f.rstrip(".") for f in facts[-5:]) + ".")
     if not lines:
         lines.append("A quiet day. Nothing to report yet.")
     return {"date": _now().strftime("%A %d %B %Y"), "lines": lines}
