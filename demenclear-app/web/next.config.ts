@@ -4,6 +4,8 @@ import type { NextConfig } from 'next'
 const nextConfig: NextConfig = {
   // Enable React strict mode
   reactStrictMode: true,
+  // No dev badge while filming the demo.
+  devIndicators: false,
   // Let the phone load dev assets through the cloudflared tunnel.
   allowedDevOrigins: ['*.trycloudflare.com'],
   turbopack: {
