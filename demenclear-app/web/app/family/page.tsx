@@ -1,6 +1,8 @@
 "use client";
 
+import { Bell, BellOff, Car, Check, Clock, Phone, TriangleAlert, WifiOff, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import "./family.css";
 
 type Plan = { id: number; what: string; who: string; status: string; reminders_sent: number };
 type Entry = { ts: string; type: string; text: string };
@@ -11,51 +13,22 @@ type FamilyState = {
 	timeline: Entry[];
 };
 
-const COLORS: Record<string, { bg: string; fg: string }> = {
-	ok: { bg: "#1f7a3a", fg: "#ffffff" },
-	nudge: { bg: "#f2a900", fg: "#1a1a1a" },
-	alert: { bg: "#c62828", fg: "#ffffff" },
-	in_call: { bg: "#1565c0", fg: "#ffffff" },
+const STATUS_COPY: Record<FamilyState["status"], { kicker: string; title: string }> = {
+	ok: { kicker: "Right now", title: "He is doing fine" },
+	nudge: { kicker: "Needs a look", title: "He may have forgotten a plan" },
+	alert: { kicker: "Needs help", title: "He asked for help" },
+	in_call: { kicker: "On a call", title: "Family is talking with him" },
 };
 
-const page: React.CSSProperties = {
-	minHeight: "100vh",
-	background: "#f5f5f5",
-	color: "#111",
-	fontFamily: "system-ui, sans-serif",
-	fontSize: 20,
-	padding: 16,
-	maxWidth: 520,
-	margin: "0 auto",
-};
-const card: React.CSSProperties = {
-	background: "#fff",
-	borderRadius: 16,
-	padding: 16,
-	marginTop: 16,
-	boxShadow: "0 1px 3px rgba(0,0,0,0.12)",
-};
-const bigButton: React.CSSProperties = {
-	width: "100%",
-	fontSize: 26,
-	fontWeight: 700,
-	padding: "20px 12px",
-	borderRadius: 14,
-	border: "none",
-	marginTop: 12,
-	cursor: "pointer",
-};
-const input: React.CSSProperties = {
-	width: "100%",
-	fontSize: 20,
-	padding: 12,
-	borderRadius: 10,
-	border: "1px solid #bbb",
-	background: "#fff",
-	color: "#111",
-	marginTop: 6,
-	boxSizing: "border-box",
-};
+function PendantMark() {
+	return (
+		<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
+			<path d="M11 4.5c0 4 2.2 6.5 5 6.5s5-2.5 5-6.5" fill="none" stroke="#101418" strokeWidth="2.5" strokeLinecap="round" />
+			<circle cx="16" cy="20" r="10" fill="#101418" />
+			<circle cx="16" cy="20" r="3.2" fill="#f2f3f4" />
+		</svg>
+	);
+}
 
 async function post(path: string, body: unknown) {
 	const r = await fetch(path, {
@@ -148,119 +121,171 @@ export default function FamilyPage() {
 	};
 
 	const status = state?.status ?? "ok";
-	const color = COLORS[status] ?? COLORS.ok;
+	const copy = STATUS_COPY[status] ?? STATUS_COPY.ok;
+	const lastEvent = state?.timeline[0];
 
 	return (
-		<main style={page}>
-			<h1 style={{ fontSize: 28, margin: "4px 0 0" }}>DemenClear family</h1>
+		<div className="dc">
+			<main className="dc-wrap">
+				<header className="dc-top">
+					<span className="dc-brand">
+						<PendantMark />
+						DemenClear
+					</span>
+					<span className={`dc-pill ${error ? "dc-pill--off" : "dc-pill--live"}`}>
+						<i aria-hidden="true" />
+						{error ? "Offline" : "Live"}
+					</span>
+				</header>
 
-			{!monitoring && (
-				<button
-					type="button"
-					style={{ ...bigButton, background: "#222", color: "#fff" }}
-					onClick={startMonitoring}
-				>
-					Start monitoring
-				</button>
-			)}
-
-			<section
-				style={{
-					...card,
-					background: color.bg,
-					color: color.fg,
-					minHeight: isAlert ? "45vh" : undefined,
-				}}
-			>
-				<div style={{ fontSize: 18, textTransform: "uppercase", opacity: 0.9 }}>
-					{error ? "Cannot reach server" : status === "ok" ? "All okay" : status === "nudge" ? "Check on him" : status === "alert" ? "Alert" : status}
-				</div>
-				<div style={{ fontSize: 32, fontWeight: 800, lineHeight: 1.2, marginTop: 8 }}>
-					{state?.headline ?? "Loading..."}
-				</div>
-				{isAlert && state?.timeline[0] && (
-					<div style={{ fontSize: 20, marginTop: 12 }}>
-						{state.timeline[0].ts} {state.timeline[0].text}
+				{error && (
+					<div className="dc-banner dc-banner--offline" role="status">
+						<p>
+							<WifiOff size={24} aria-hidden="true" />
+							Cannot reach DemenClear. Trying again every second.
+						</p>
 					</div>
 				)}
-				{isAlert && (
-					<>
-						<button
-							type="button"
-							style={{ ...bigButton, background: "#fff", color: "#c62828" }}
-							onClick={() => ack("on_my_way")}
-						>
-							On my way
-						</button>
-						<button
-							type="button"
-							style={{ ...bigButton, background: "rgba(0,0,0,0.25)", color: "#fff" }}
-							onClick={() => ack("false_alarm")}
-						>
-							False alarm
-						</button>
-					</>
-				)}
-			</section>
 
-			<section style={card}>
-				<h2 style={{ fontSize: 24, margin: 0 }}>Open plans</h2>
-				{state?.open_plans.length ? (
-					state.open_plans.map((p) => (
-						<div
-							key={p.id}
-							style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 12 }}
-						>
-							<div style={{ flex: 1 }}>
-								<div style={{ fontWeight: 700 }}>{p.what}</div>
-								<div style={{ fontSize: 16, color: "#555" }}>
-									{p.status === "forgotten" ? "He may have forgotten" : `Reminded ${p.reminders_sent} times`}
-								</div>
-							</div>
-							<button
-								type="button"
-								style={{ ...bigButton, width: "auto", marginTop: 0, fontSize: 20, padding: "12px 20px", background: "#1f7a3a", color: "#fff" }}
-								onClick={() => done(p.id)}
-							>
-								Done
+				{!monitoring && (
+					<div className="dc-banner">
+						<p>
+							<BellOff size={24} aria-hidden="true" />
+							The alarm is off on this phone. Tap once so it can ring if he asks for help.
+						</p>
+						<button type="button" className="dc-btn dc-btn--primary dc-btn--xl" onClick={startMonitoring}>
+							<Bell aria-hidden="true" />
+							Start monitoring
+						</button>
+					</div>
+				)}
+
+				<section className={`dc-status dc-status--${status}`} aria-live="polite">
+					<span className="dc-status__kicker">
+						{status === "ok" ? <Check size={22} aria-hidden="true" /> : status === "in_call" ? <Phone size={22} aria-hidden="true" /> : <TriangleAlert size={22} aria-hidden="true" />}
+						{copy.kicker}
+					</span>
+					<h1 className="dc-status__title">{copy.title}</h1>
+					<p className="dc-status__lead">{state?.headline ?? "Loading…"}</p>
+				</section>
+
+				<section className="dc-card">
+					<h2 className="dc-card__title">Open plans</h2>
+					<p className="dc-card__intro">Things someone told him to do later. He gets a reminder if he seems to forget.</p>
+					{state?.open_plans.length ? (
+						<ul className="dc-list">
+							{state.open_plans.map((p) => (
+								<li key={p.id} className="dc-plan">
+									<div>
+										<p className="dc-plan__what">{p.what}</p>
+										<p className={`dc-plan__meta ${p.status === "forgotten" ? "dc-plan__meta--forgot" : ""}`}>
+											<Clock size={18} aria-hidden="true" />
+											{p.status === "forgotten"
+												? "He may have forgotten"
+												: p.reminders_sent
+													? `Reminded ${p.reminders_sent} ${p.reminders_sent === 1 ? "time" : "times"}`
+													: "Not reminded yet"}
+										</p>
+									</div>
+									<button type="button" className="dc-btn dc-btn--outline dc-btn--large" onClick={() => done(p.id)}>
+										<Check aria-hidden="true" />
+										Done
+									</button>
+								</li>
+							))}
+						</ul>
+					) : (
+						<p className="dc-empty">No open plans right now.</p>
+					)}
+				</section>
+
+				<section className="dc-card">
+					<h2 className="dc-card__title">Who is alerted</h2>
+					<p className="dc-card__intro">The person DemenClear tells him it has called when he asks for help.</p>
+					<form onSubmit={saveContact}>
+						<div className="dc-field">
+							<label htmlFor="dc-name">Name he knows them by</label>
+							<input id="dc-name" className="dc-input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
+						</div>
+						<div className="dc-field">
+							<label htmlFor="dc-relation">They are his</label>
+							<input id="dc-relation" className="dc-input" value={relation} onChange={(e) => setRelation(e.target.value)} placeholder="granddaughter" autoComplete="off" />
+						</div>
+						{name.trim() && (
+							<p className="dc-say">
+								DemenClear will say: <strong>“I’ve told {name.trim()}. Stay where you are.”</strong>
+							</p>
+						)}
+						<div className="dc-form-foot">
+							<button type="submit" className="dc-btn dc-btn--primary dc-btn--large">
+								Save
+							</button>
+							{saved && (
+								<span role="status" className={`dc-saved ${saved === "Saved" ? "" : "dc-saved--bad"}`}>
+									{saved === "Saved" ? "Saved" : "That did not save. Try again."}
+								</span>
+							)}
+						</div>
+					</form>
+				</section>
+
+				<section className="dc-card">
+					<h2 className="dc-card__title">Today</h2>
+					{state?.timeline.length ? (
+						<ol className="dc-list">
+							{state.timeline.map((e, i) => (
+								<li key={`${e.ts}-${i}`} className={`dc-event ${e.type === "help" || e.type === "alert" ? "dc-event--help" : ""}`}>
+									<span className="dc-event__time">{e.ts}</span>
+									<p className="dc-event__text">{e.text}</p>
+								</li>
+							))}
+						</ol>
+					) : (
+						<p className="dc-empty">Nothing has happened yet today.</p>
+					)}
+				</section>
+
+				<p className="dc-foot">A prototype, not a medical device. Text only, never recordings.</p>
+			</main>
+
+			{isAlert && (
+				<div className="dc-alert" role="alertdialog" aria-modal="true" aria-labelledby="dc-alert-title" aria-describedby="dc-alert-said">
+					<div className="dc-alert__inner">
+						<div className="dc-alert__icon">
+							<Phone aria-hidden="true" />
+						</div>
+						<h2 id="dc-alert-title" className="dc-alert__title">
+							He needs help
+						</h2>
+						<p id="dc-alert-said" className="dc-alert__said">
+							{state?.headline}
+						</p>
+						{lastEvent && (
+							<p className="dc-alert__last">
+								<strong>{lastEvent.ts}</strong> {lastEvent.text}
+							</p>
+						)}
+						<p className="dc-alert__note">He has been told to stay where he is.</p>
+						<div className="dc-alert__actions">
+							{!monitoring && (
+								<button type="button" className="dc-btn dc-btn--onalert dc-btn--large" onClick={startMonitoring}>
+									<Bell aria-hidden="true" />
+									Turn on alarm sound
+								</button>
+							)}
+							{/* biome-ignore lint/a11y/noAutofocus: the alert takes focus on its first answer */}
+							<button type="button" autoFocus className="dc-btn dc-btn--white dc-btn--xl" onClick={() => ack("on_my_way")}>
+								<Car aria-hidden="true" />
+								I’m on my way
+							</button>
+							<button type="button" className="dc-btn dc-btn--onalert dc-btn--xl" onClick={() => ack("false_alarm")}>
+								<X aria-hidden="true" />
+								False alarm
 							</button>
 						</div>
-					))
-				) : (
-					<div style={{ marginTop: 8, color: "#555" }}>No open plans</div>
-				)}
-			</section>
-
-			<section style={card}>
-				<h2 style={{ fontSize: 24, margin: 0 }}>Contact who is alerted</h2>
-				<form onSubmit={saveContact}>
-					<label style={{ display: "block", marginTop: 12 }}>
-						Name
-						<input style={input} value={name} onChange={(e) => setName(e.target.value)} />
-					</label>
-					<label style={{ display: "block", marginTop: 12 }}>
-						Relation
-						<input style={input} value={relation} onChange={(e) => setRelation(e.target.value)} />
-					</label>
-					<button type="submit" style={{ ...bigButton, background: "#1565c0", color: "#fff", fontSize: 22 }}>
-						Save contact {saved && `(${saved})`}
-					</button>
-				</form>
-			</section>
-
-			<section style={card}>
-				<h2 style={{ fontSize: 24, margin: 0 }}>Timeline</h2>
-				{state?.timeline.length ? (
-					state.timeline.map((e, i) => (
-						<div key={`${e.ts}-${i}`} style={{ marginTop: 10, display: "flex", gap: 12 }}>
-							<span style={{ color: "#555", minWidth: 56 }}>{e.ts}</span>
-							<span>{e.text}</span>
-						</div>
-					))
-				) : (
-					<div style={{ marginTop: 8, color: "#555" }}>Nothing yet</div>
-				)}
-			</section>
-		</main>
+					</div>
+				</div>
+			)}
+		</div>
 	);
 }
