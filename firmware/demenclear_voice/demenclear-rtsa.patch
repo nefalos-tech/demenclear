@@ -1,0 +1,478 @@
+From 1afc137d8fcd3bc6bac6d8dbb503385ead17b824 Mon Sep 17 00:00:00 2001
+From: kyusuku <147250847+kyusuku@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 14:16:40 +0800
+Subject: [PATCH 1/3] DemenClear: join our Agora channel over RTSA at boot
+
+---
+ .gitignore                    |   1 +
+ main/CMakeLists.txt           |   6 +-
+ main/demenclear_config.h      |  19 ++
+ main/demenclear_seed_wifi.cpp |  15 ++
+ main/demenclear_voice.c       | 319 ++++++++++++++++++++++++++++++++++
+ main/idf_component.yml        |   1 +
+ 6 files changed, 360 insertions(+), 1 deletion(-)
+ create mode 100644 main/demenclear_config.h
+ create mode 100644 main/demenclear_seed_wifi.cpp
+ create mode 100644 main/demenclear_voice.c
+
+diff --git a/.gitignore b/.gitignore
+index d1cf0aa..10e26a4 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -36,3 +36,4 @@ __pycache__/
+ *.orig
+ *.rej
+ /skills/
++main/demenclear_config_local.h
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index ee8b788..ca866e5 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -10,7 +10,7 @@ if(CONFIG_LWIP_SNTP_MAX_SERVERS LESS 3)
+         "regenerate the stale sdkconfig from project defaults")
+ endif()
+ 
+-set(mybot_main_sources "app_main.c" "storage_init.c")
++set(mybot_main_sources "demenclear_voice.c" "demenclear_seed_wifi.cpp" "storage_init.c")
+ if(CONFIG_MYBOT_DEBUG_RESOURCE_MONITOR)
+     list(APPEND mybot_main_sources "resource_monitor.c")
+ endif()
+@@ -28,4 +28,8 @@ idf_component_register(
+         esp_timer
+         heap
+         mbedtls
++        esp_http_client
++        esp-tls
++        espressif__cjson
++        esp-wifi-connect
+ )
+diff --git a/main/demenclear_config.h b/main/demenclear_config.h
+new file mode 100644
+index 0000000..15bb892
+--- /dev/null
++++ b/main/demenclear_config.h
+@@ -0,0 +1,19 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#pragma once
++/* DemenClear voice settings. Real values go in the gitignored
++ * demenclear_config_local.h next to this file. */
++#if defined(__has_include)
++#if __has_include("demenclear_config_local.h")
++#include "demenclear_config_local.h"
++#endif
++#endif
++#ifndef DEMENCLEAR_BASE_URL
++#define DEMENCLEAR_BASE_URL "https://YOUR_SERVER_HOST"
++#endif
++/* Empty SSID: use the board's saved network or its mybot-xxxx setup hotspot. */
++#ifndef DEMENCLEAR_WIFI_SSID
++#define DEMENCLEAR_WIFI_SSID ""
++#endif
++#ifndef DEMENCLEAR_WIFI_PASSWORD
++#define DEMENCLEAR_WIFI_PASSWORD ""
++#endif
+diff --git a/main/demenclear_seed_wifi.cpp b/main/demenclear_seed_wifi.cpp
+new file mode 100644
+index 0000000..d1bdb1a
+--- /dev/null
++++ b/main/demenclear_seed_wifi.cpp
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++/* Seed the board's saved Wi-Fi list from demenclear_config.h when it is empty, so
++ * the board joins without the setup hotspot. Empty SSID keeps the hotspot flow. */
++#include "ssid_manager.h"
++#include "esp_log.h"
++
++extern "C" void demenclear_seed_wifi(const char *ssid, const char *password) {
++    if (!ssid || !ssid[0])
++        return;
++    auto &manager = SsidManager::GetInstance();
++    if (!manager.GetSsidList().empty())
++        return;
++    manager.AddSsid(ssid, password ? password : "");
++    ESP_LOGI("demenclear_voice", "Wi-Fi seeded from demenclear_config.h");
++}
+diff --git a/main/demenclear_voice.c b/main/demenclear_voice.c
+new file mode 100644
+index 0000000..24833c9
+--- /dev/null
++++ b/main/demenclear_voice.c
+@@ -0,0 +1,319 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++/* DemenClear board voice: joins OUR Agora channel over RTSA instead of the
++ * MyBot / Agent Studio pairing flow. Board, Wi-Fi, audio (with local AEC) and
++ * display come unchanged from mybot_platform.
++ *
++ * Flow: Wi-Fi -> GET BASE_URL/api/device/config {app_id, channel, uid, token}
++ *       -> agora_rtc_join_channel (numeric UID, G722 16 kHz mono, 60 ms)
++ *       -> mic frames up, remote audio to the speaker. Rejoin with a fresh
++ *       config whenever the connection is lost or rejected. */
++#include <agora_rtc_api.h>
++#include <mybot/platform/mybot_platform.h>
++#include <stdatomic.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <string.h>
++
++#include "cJSON.h"
++#include "demenclear_config.h"
++#include "esp_crt_bundle.h"
++#include "esp_http_client.h"
++#include "esp_log.h"
++#include "esp_psram.h"
++#include "esp_timer.h"
++#include "freertos/FreeRTOS.h"
++#include "freertos/task.h"
++#include "mybot_platform/board.h"
++#include "mybot_platform/network.h"
++#include "storage_init.h"
++
++#define TAG "demenclear_voice"
++
++#define CONFIG_URL DEMENCLEAR_BASE_URL "/api/device/config?start=1"
++#define SAMPLE_RATE 16000
++#define FRAME_MS 60 /* The bundled RTSA build accepts only 60 ms frames. */
++#define FRAME_SAMPLES (SAMPLE_RATE * FRAME_MS / 1000)
++#define BODY_MAX 4096
++#define LOST_REJOIN_MS 20000
++#define RETRY_MS 5000
++#define CAPTURE_STACK 6144
++
++/* Platform registry from the SDK; returns the ops the board registered. */
++const mybot_platform_descriptor_t *mybot_platform_registry_get(void);
++void demenclear_seed_wifi(const char *ssid, const char *password);
++
++typedef enum {
++    LINK_IDLE = 0,
++    LINK_JOINING,
++    LINK_JOINED,
++    LINK_LOST,
++    LINK_FAILED,
++} link_state_t;
++
++/* Singleton owned by app_main's loop; RTSA callbacks only touch the atomics and
++ * the playback ops (which the platform documents as thread-safe writes). */
++static struct {
++    const mybot_platform_descriptor_t *platform;
++    void *lcd;
++    void *capture;
++    void *playback;
++    connection_id_t conn;
++    atomic_int link;
++    int64_t lost_since_us;
++    char app_id[64];
++    char channel[128];
++    char token[1024];
++    uint32_t uid;
++    char body[BODY_MAX + 1];
++    size_t body_len;
++    int16_t frame[FRAME_SAMPLES];
++} s;
++
++static void status(mybot_lcd_screen_t screen, const char *line) {
++    static const char *last;
++    if (line == last)
++        return; /* Render only on change. */
++    last = line;
++    ESP_LOGI(TAG, "status: %s", line);
++    if (s.platform && s.platform->lcd && s.lcd) {
++        const mybot_lcd_content_t content = {.screen = screen, .volume = -1};
++        (void)s.platform->lcd->render(s.lcd, &content);
++    }
++}
++
++/* ---- RTSA callbacks (RTSA task) ---- */
++
++static void on_join(connection_id_t conn, uint32_t uid, int elapsed_ms) {
++    (void)conn;
++    ESP_LOGI(TAG, "joined as uid %u in %d ms", (unsigned)uid, elapsed_ms);
++    atomic_store(&s.link, LINK_JOINED);
++}
++
++static void on_lost(connection_id_t conn) {
++    (void)conn;
++    if (atomic_exchange(&s.link, LINK_LOST) != LINK_LOST)
++        s.lost_since_us = esp_timer_get_time();
++}
++
++static void on_error(connection_id_t conn, int code, const char *msg) {
++    (void)conn;
++    ESP_LOGE(TAG, "rtc error %d: %s", code, msg ? msg : "");
++    /* Token or permission problems need a fresh config; anything else RTSA retries. */
++    if (code == ERR_INVALID_TOKEN || code == ERR_TOKEN_EXPIRED || code == ERR_INVALID_APP_ID ||
++        code == ERR_INVALID_CHANNEL_NAME)
++        atomic_store(&s.link, LINK_FAILED);
++}
++
++static void on_user_joined(connection_id_t conn, uint32_t uid, int elapsed_ms) {
++    (void)conn;
++    (void)elapsed_ms;
++    ESP_LOGI(TAG, "remote uid %u joined", (unsigned)uid);
++}
++
++static void on_audio(connection_id_t conn, uint32_t uid, uint16_t ts, const void *data, size_t len,
++                     const audio_frame_info_t *info) {
++    (void)conn;
++    (void)uid;
++    (void)ts;
++    (void)info;
++    if (s.playback && data && len >= 2)
++        (void)s.platform->audio_playback->write(s.playback, data, (int)(len / 2));
++}
++
++/* ---- Server config ---- */
++
++static esp_err_t on_http(esp_http_client_event_t *evt) {
++    if (evt->event_id == HTTP_EVENT_ON_HEADERS_COMPLETE) {
++        s.body_len = 0;
++    } else if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
++        size_t n = (size_t)evt->data_len;
++        if (s.body_len + n > BODY_MAX)
++            n = BODY_MAX - s.body_len;
++        memcpy(s.body + s.body_len, evt->data, n);
++        s.body_len += n;
++    }
++    return ESP_OK;
++}
++
++static bool copy_str(const cJSON *root, const char *key, char *dst, size_t cap) {
++    const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, key);
++    if (!cJSON_IsString(item) || !item->valuestring[0] || strlen(item->valuestring) >= cap)
++        return false;
++    snprintf(dst, cap, "%s", item->valuestring);
++    return true;
++}
++
++static bool fetch_config(void) {
++    const esp_http_client_config_t cfg = {
++        .url = CONFIG_URL,
++        .timeout_ms = 15000,
++        .event_handler = on_http,
++        .crt_bundle_attach = esp_crt_bundle_attach,
++    };
++    esp_http_client_handle_t client = esp_http_client_init(&cfg);
++    if (!client)
++        return false;
++    s.body_len = 0;
++    esp_err_t err = esp_http_client_perform(client);
++    int code = esp_http_client_get_status_code(client);
++    esp_http_client_cleanup(client);
++    if (err != ESP_OK || code != 200) {
++        ESP_LOGW(TAG, "config: %s, HTTP %d", esp_err_to_name(err), code);
++        return false;
++    }
++    s.body[s.body_len] = '\0';
++    cJSON *root = cJSON_Parse(s.body);
++    const cJSON *uid = cJSON_GetObjectItemCaseSensitive(root, "uid");
++    bool ok = root && copy_str(root, "app_id", s.app_id, sizeof(s.app_id)) &&
++              copy_str(root, "channel", s.channel, sizeof(s.channel)) &&
++              copy_str(root, "token", s.token, sizeof(s.token)) && cJSON_IsNumber(uid) &&
++              uid->valuedouble > 0;
++    if (ok)
++        s.uid = (uint32_t)uid->valuedouble;
++    else
++        ESP_LOGW(TAG, "config: need app_id, channel, token and numeric uid");
++    cJSON_Delete(root);
++    return ok;
++}
++
++/* ---- Join / leave ---- */
++
++static bool rtc_init_once(void) {
++    static bool initialized;
++    if (initialized)
++        return true;
++    agora_rtc_event_handler_t handler = {
++        .on_join_channel_success = on_join,
++        .on_rejoin_channel_success = on_join,
++        .on_connection_lost = on_lost,
++        .on_error = on_error,
++        .on_user_joined = on_user_joined,
++        .on_audio_data = on_audio,
++    };
++    rtc_service_option_t options = {
++        .area_code = AREA_CODE_GLOB,
++        .log_cfg = {.log_level = RTC_LOG_ERROR},
++        .use_string_uid = false,
++    };
++    /* RTSA cannot be re-initialized safely after a failure, so the App ID is
++     * fixed for this boot; a changed App ID needs a restart. */
++    if (agora_rtc_init(s.app_id, &handler, &options) < 0) {
++        ESP_LOGE(TAG, "agora_rtc_init failed; restart required");
++        return false;
++    }
++    initialized = true;
++    return true;
++}
++
++static void leave(void) {
++    if (s.conn != CONNECTION_ID_INVALID) {
++        (void)agora_rtc_leave_channel(s.conn);
++        (void)agora_rtc_destroy_connection(s.conn);
++        s.conn = CONNECTION_ID_INVALID;
++    }
++    atomic_store(&s.link, LINK_IDLE);
++}
++
++static bool join(void) {
++    rtc_channel_options_t options = {
++        .auto_subscribe_audio = true,
++        .auto_subscribe_video = false,
++        .enable_audio_jitter_buffer = true,
++        .enable_audio_decode = true,
++        .audio_codec_opt = {
++            .audio_codec_type = AUDIO_CODEC_TYPE_G722,
++            .pcm_sample_rate = SAMPLE_RATE,
++            .pcm_channel_num = 1,
++            .pcm_duration = FRAME_MS,
++        },
++    };
++    if (agora_rtc_create_connection(&s.conn) < 0) {
++        s.conn = CONNECTION_ID_INVALID;
++        return false;
++    }
++    atomic_store(&s.link, LINK_JOINING);
++    if (agora_rtc_join_channel(s.conn, s.channel, s.uid, s.token, &options) < 0) {
++        leave();
++        return false;
++    }
++    ESP_LOGI(TAG, "joining channel %s as uid %u", s.channel, (unsigned)s.uid);
++    return true;
++}
++
++/* ---- Microphone uplink ---- */
++
++static void capture_task(void *arg) {
++    (void)arg;
++    const mybot_audio_capture_ops_t *cap = s.platform->audio_capture;
++    for (;;) {
++        int got = cap->read(s.capture, s.frame, FRAME_SAMPLES);
++        if (got <= 0) {
++            vTaskDelay(pdMS_TO_TICKS(10));
++            continue;
++        }
++        connection_id_t conn = s.conn;
++        if (atomic_load(&s.link) == LINK_JOINED && conn != CONNECTION_ID_INVALID) {
++            audio_frame_info_t info = {.data_type = AUDIO_DATA_TYPE_PCM};
++            (void)agora_rtc_send_audio_data(conn, s.frame, (size_t)got * 2, &info);
++        }
++    }
++}
++
++static bool audio_start(void) {
++    const mybot_audio_capture_ops_t *cap = s.platform->audio_capture;
++    const mybot_audio_playback_ops_t *play = s.platform->audio_playback;
++    if (cap->init(&s.capture, SAMPLE_RATE, 1, 16) < 0 || cap->start(s.capture) < 0)
++        return false;
++    if (play->init(&s.playback, SAMPLE_RATE, 1, 16) < 0 || play->start(s.playback) < 0)
++        return false;
++    void *vol = NULL;
++    if (s.platform->audio_volume && s.platform->audio_volume->init(&vol) == 0)
++        (void)s.platform->audio_volume->set_volume(vol, 80);
++    return xTaskCreate(capture_task, "dc_mic", CAPTURE_STACK, NULL, 6, NULL) == pdPASS;
++}
++
++void app_main(void) {
++    s.conn = CONNECTION_ID_INVALID;
++    if (mybot_storage_init() < 0 || mybot_network_bootstrap() < 0 || !esp_psram_is_initialized())
++        return;
++    demenclear_seed_wifi(DEMENCLEAR_WIFI_SSID, DEMENCLEAR_WIFI_PASSWORD);
++    if (mybot_board_register() < 0)
++        return;
++    const mybot_board_t *board = mybot_board_get();
++    s.platform = mybot_platform_registry_get();
++    if (!s.platform || !s.platform->audio_capture || !s.platform->audio_playback) {
++        ESP_LOGE(TAG, "platform audio missing");
++        return;
++    }
++    if (s.platform->lcd)
++        (void)s.platform->lcd->init(&s.lcd);
++    (void)mybot_time_sync_start();
++
++    status(MYBOT_LCD_SCREEN_STARTING, "Connecting to Wi-Fi");
++    while (board->ensure_network("demenclear-pendant") < 0)
++        vTaskDelay(pdMS_TO_TICKS(RETRY_MS));
++    if (!audio_start()) {
++        status(MYBOT_LCD_SCREEN_FAILED, "Audio failed");
++        return;
++    }
++
++    for (;;) {
++        int link = atomic_load(&s.link);
++        bool lost_too_long = link == LINK_LOST &&
++                             esp_timer_get_time() - s.lost_since_us > LOST_REJOIN_MS * 1000LL;
++        if (link == LINK_JOINED) {
++            status(MYBOT_LCD_SCREEN_IN_CONVERSATION, "In voice channel");
++        } else if (link == LINK_IDLE || link == LINK_FAILED || lost_too_long) {
++            if (link != LINK_IDLE)
++                ESP_LOGW(TAG, "rejoining (state %d)", link);
++            leave();
++            status(MYBOT_LCD_SCREEN_STARTING_SERVICES, "Joining voice channel");
++            if (!fetch_config() || !rtc_init_once() || !join()) {
++                status(MYBOT_LCD_SCREEN_FAILED, "Voice join failed, retrying");
++                vTaskDelay(pdMS_TO_TICKS(RETRY_MS));
++                continue;
++            }
++        }
++        vTaskDelay(pdMS_TO_TICKS(1000));
++    }
++}
+diff --git a/main/idf_component.yml b/main/idf_component.yml
+index d208294..4c69c6d 100644
+--- a/main/idf_component.yml
++++ b/main/idf_component.yml
+@@ -5,3 +5,4 @@ dependencies:
+   espressif/esp_lcd_touch_cst9220: "0.1.0"
+   espressif/esp_tinyusb: "2.4.0"
+   espressif/tinyusb: "0.19.0~3"
++  espressif/cjson: "*"
+-- 
+2.53.0
+
+
+From ce14507240542082869c53cf924bbfc9d281ca2b Mon Sep 17 00:00:00 2001
+From: kyusuku <147250847+kyusuku@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 14:19:50 +0800
+Subject: [PATCH 2/3] Lock cJSON dependency
+
+---
+ dependencies.lock | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dependencies.lock b/dependencies.lock
+index 8fc41ad..4f2ce00 100644
+--- a/dependencies.lock
++++ b/dependencies.lock
+@@ -219,6 +219,6 @@ direct_dependencies:
+ - espressif/tinyusb
+ - espressif/usb_device_uac
+ - idf
+-manifest_hash: a00dcb30ac743d387f5b5815a6e58f8a576039a7d5d86bb911c27e4c1488eccc
++manifest_hash: eb3b106a0b6f13c28a5804de7e72df39eb9a7252b91fbc30f3f1d92280be3825
+ target: esp32s31
+ version: 3.0.0
+-- 
+2.53.0
+
+
+From f502402edaf190df8f946849847e0967ff89d59b Mon Sep 17 00:00:00 2001
+From: kyusuku <147250847+kyusuku@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 14:40:05 +0800
+Subject: [PATCH 3/3] Verify cross-signed TLS chains (trycloudflare)
+
+---
+ demenclear.defaults | 2 ++
+ 1 file changed, 2 insertions(+)
+ create mode 100644 demenclear.defaults
+
+diff --git a/demenclear.defaults b/demenclear.defaults
+new file mode 100644
+index 0000000..031a501
+--- /dev/null
++++ b/demenclear.defaults
+@@ -0,0 +1,2 @@
++# Trycloudflare serves GTS Root R4 cross-signed by GlobalSign; verify cross-signed chains.
++CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y
+-- 
+2.53.0
+

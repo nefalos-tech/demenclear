@@ -17,7 +17,7 @@ Assistants that wait for a wake word or a button do not help here. DemenClear li
 
 | Function | How it works |
 |---|---|
-| Always-on voice, no button | An Agora Conversational AI agent stays in the channel with no idle timeout. |
+| Always-on voice, no button | The board's own microphone and speaker join an Agora channel. A Conversational AI agent stays in that channel with no idle timeout. |
 | Reminds without being asked | The agent hears a plan and calls the `remember_plan` tool. The server starts a timer. When it runs out, the server makes the agent speak the reminder, up to three times. |
 | Calm repeated answers | The prompt tells the agent to answer every repeat as if it were the first time. |
 | Remembers by voice | "Your keys are in the blue bowl" is saved with the `remember` tool and used in later answers. |
@@ -33,7 +33,7 @@ Assistants that wait for a wake word or a button do not help here. DemenClear li
 flowchart LR
   subgraph Worn["Worn on the chest"]
     B["ESP-Mosaico board<br/>touchscreen, AI Button, vibration motor"]
-    P["Voice page on a phone<br/>microphone and speaker"]
+    P["ESP-Mosaico board<br/>microphone and speaker over RTSA"]
   end
   subgraph Agora["Agora"]
     R["RTC channel"]
@@ -72,16 +72,20 @@ The agent setup is in [`demenclear-app/server/src/agent.py`](demenclear-app/serv
 
 | Part of the board | Used for |
 |---|---|
+| Microphone and speaker | Always-on voice. The board joins the Agora channel over RTSA and talks to the agent directly. |
 | 480x480 touchscreen | Name card, reminder, "calling" and "on the way" screens. A 2-second hold on the name card asks for help. |
 | AI Button | One press asks for help and alerts the family contact. |
 | Vibration motor | A short buzz with every reminder and alert. |
 | Wi-Fi | Polls the server once per second and posts button events. |
 
-The firmware is an IDEA built in Vibe Mode with the workshop's workflow. Source and build steps: [`firmware/demenclear_pendant`](firmware/demenclear_pendant).
+There are two firmwares today, and one board runs one of them at a time:
+
+- **Voice firmware.** Built from the workshop's `mybot-esp32s31` firmware for this board, changed to skip Agent Studio pairing and join our own Agora channel with a token from our server. This is what the demo video shows.
+- **Pendant firmware.** An IDEA built in Vibe Mode with the workshop's workflow: the screens, the help button and the buzz. Source and build steps: [`firmware/demenclear_pendant`](firmware/demenclear_pendant).
 
 ## What is real today, and what is not
 
-- **Voice in the demo runs on a phone, not on the board.** The phone sits behind the board and joins the Agora channel from a browser page. Sending the board's own microphone and speaker to Agora is written but does not build yet: Espressif's WebRTC components need a newer audio driver than the board package ships. Details are in the firmware README.
+- **Voice and screens are two firmwares.** The board's microphone and speaker work with our agent over Agora, and that is what the video shows. The name card, reminder screen and help button are in the pendant firmware. Merging the two into one firmware is the next step.
 - **The demo timer is shortened.** Reminders come after 30 seconds (`DEMO_FAST=1`). The normal setting is the delay the agent estimates, 3 minutes by default.
 - **One wearer, no login.** Data lives in JSON files on the server. The routes are open to anyone with the address.
 - **The microphone hears the whole room.** In a loud place the agent sometimes answers other people.
@@ -104,7 +108,7 @@ cloudflared tunnel --url http://localhost:8000
 bun run dev
 ```
 
-Open `http://localhost:3000`, choose **Pipeline**, start the conversation and say "Let's meet at the counter. Mei will be there." Wait 30 seconds.
+To try it without a board, open `http://localhost:3000`, choose **Pipeline**, start the conversation and say "Let's meet at the counter. Mei will be there." Wait 30 seconds.
 
 Board: set `PENDANT_BASE_URL` to the tunnel address, then follow [`firmware/demenclear_pendant/README.md`](firmware/demenclear_pendant/README.md).
 
@@ -121,7 +125,7 @@ firmware/demenclear_pendant/    ESP-Mosaico IDEA: screens, AI Button, buzz, poll
 
 ## Next
 
-1. Board microphone and speaker over Agora, so the phone is no longer needed.
+1. Voice and screens in one firmware.
 2. A daily report for the family, sent as a message at a set time.
 3. Malay and Mandarin.
 4. Fall check with the board's motion sensor.

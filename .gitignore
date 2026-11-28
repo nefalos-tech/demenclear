@@ -13,3 +13,7 @@ demenclear-app/server/data/
 esp-mosaico-vibe/
 pendant_config_local.h
 .DS_Store
+
+# full flash dumps hold Wi-Fi credentials: never commit
+firmware/backup/
+*.bin
