@@ -1,0 +1,9 @@
+# Keep the OTA writer only in the retained factory Recovery image. The normal
+# application exposes the enter-Recovery RPC through iris_ota_support_start().
+# CONFIG_ESP_IRIS_OTA is not set
+CONFIG_ESP_IRIS_USB_PRODUCT="ESP-Iris Mosaico demenclear_pendant"
+CONFIG_ESP_IRIS_HEALTH_TIMEOUT_MS=45000
+
+# Keep the reference bootloader inside its fixed 24 KiB window with this toolchain.
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+CONFIG_COMPILER_OPTIMIZATION_CHECKS_SILENT=y

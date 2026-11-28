@@ -1,0 +1,6 @@
+// Copy to pendant_config_local.h (gitignored) and fill in real values.
+#pragma once
+
+#define PENDANT_BASE_URL "http://192.168.1.50:8000"
+#define PENDANT_WIFI_SSID "MyHomeWiFi"
+#define PENDANT_WIFI_PASSWORD "correct horse battery staple"

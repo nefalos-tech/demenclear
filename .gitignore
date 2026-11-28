@@ -1,0 +1,15 @@
+node_modules/
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+*.env
+.agora/
+.next/
+server/data/
+demenclear-app/server/data/
+esp-mosaico-vibe/
+pendant_config_local.h
+.DS_Store
