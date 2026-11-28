@@ -32,6 +32,12 @@ function PendantMark() {
 	);
 }
 
+function formatDate(d: string) {
+	const t = new Date(`${d}T00:00:00`);
+	if (Number.isNaN(t.getTime())) return d;
+	return t.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+}
+
 async function post(path: string, body: unknown) {
 	const r = await fetch(path, {
 		method: "POST",
@@ -259,8 +265,8 @@ export default function FamilyPage() {
 						</div>
 						<div className="dc-field">
 							<label htmlFor="dc-rem-when">When</label>
-							<div style={{ display: "flex", gap: 8 }}>
-								<select id="dc-rem-when" className="dc-input" style={{ flex: "0 0 auto", width: "auto" }} value={remMode} onChange={(e) => setRemMode(e.target.value as "in" | "at")}>
+							<div className="dc-when">
+								<select id="dc-rem-when" className="dc-input dc-select" value={remMode} onChange={(e) => setRemMode(e.target.value as "in" | "at")}>
 									<option value="in">In minutes</option>
 									<option value="at">At a time</option>
 								</select>
@@ -335,19 +341,27 @@ export default function FamilyPage() {
 					</form>
 				</section>
 
-				<section className="dc-card">
-					<h2 className="dc-card__title">Today’s report</h2>
-					{report && <p className="dc-card__intro">{report.date}</p>}
+				<section className="dc-card dc-report">
+					<div className="dc-report__head">
+						<h2 className="dc-card__title">Today’s report</h2>
+						{report && <p className="dc-report__date">{formatDate(report.date)}</p>}
+					</div>
+					<p className="dc-card__intro">Counts and what happened. Text only, never recordings.</p>
 					{report ? (
-						<ul className="dc-list">
-							{report.lines.map((line) => (
-								<li key={line} className="dc-event">
-									<p className="dc-event__text">{line}</p>
-								</li>
-							))}
+						<ul className="dc-report__lines">
+							{report.lines.map((line) => {
+								const m = line.match(/^(\d{1,2}:\d{2})\s+(.*)$/);
+								const isAlertLine = /\balert\b/i.test(line);
+								return (
+									<li key={line} className={`dc-report__line ${isAlertLine ? "dc-report__line--alert" : ""}`}>
+										{m ? <span className="dc-report__time">{m[1]}</span> : <span className="dc-report__dot" aria-hidden="true" />}
+										<span>{(m ? m[2] : line).replace(/^alert:\s*/i, "Call for help: ")}</span>
+									</li>
+								);
+							})}
 						</ul>
 					) : (
-						<p className="dc-empty">The report needs a backend restart to appear.</p>
+						<p className="dc-empty">The report is not ready yet. It appears once the server has today’s events.</p>
 					)}
 				</section>
 
