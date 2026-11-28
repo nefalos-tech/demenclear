@@ -62,6 +62,7 @@ profile: Dict[str, Any] = _load("profile.json", DEFAULT_PROFILE)
 people: List[Dict[str, Any]] = _load("people.json", DEFAULT_PEOPLE)
 notes: List[Dict[str, Any]] = _load("notes.json", [])
 plans: List[Dict[str, Any]] = _load("plans.json", [])
+reminders: List[Dict[str, Any]] = _load("reminders.json", [])
 timeline: List[Dict[str, Any]] = []
 try:
     with open(_path("timeline.jsonl")) as f:
@@ -215,6 +216,7 @@ async def _tick() -> None:
         set_screen("idle")
     if state["mode"] != "NORMAL":
         return
+    await _tick_reminders(now)
     changed = False
     for p in open_plans():
         if p["status"] != "open":
@@ -234,6 +236,100 @@ async def _tick() -> None:
         changed = True
     if changed:
         _save("plans.json", plans)
+
+
+# ---------- timed reminders set by family (F15, 6.3) ----------
+
+def pending_reminders() -> List[Dict[str, Any]]:
+    return sorted([r for r in reminders if not r.get("done")], key=lambda r: r["at"])
+
+
+def add_reminder(text: str, in_minutes: Optional[float] = None, at: str = "") -> Dict[str, Any]:
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("text is required")
+    now = _now()
+    if in_minutes is not None and str(in_minutes) != "":
+        due = now + datetime.timedelta(minutes=max(0.0, float(in_minutes)))
+    elif at:
+        hh, mm = [int(x) for x in at.strip().split(":")[:2]]
+        due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if due <= now:
+            due += datetime.timedelta(days=1)
+    else:
+        raise ValueError("give in_minutes or at (HH:MM)")
+    item = {
+        "id": max([r["id"] for r in reminders] or [0]) + 1,
+        "at": due.isoformat(timespec="seconds"),
+        "text": text,
+        "done": False,
+    }
+    reminders.append(item)
+    _save("reminders.json", reminders)
+    log_event("reminder_set", f"Reminder set for {due.strftime('%H:%M')}: {text}")
+    return item
+
+
+def delete_reminder(reminder_id: int) -> bool:
+    for r in reminders:
+        if r["id"] == int(reminder_id) and not r.get("done"):
+            reminders.remove(r)
+            _save("reminders.json", reminders)
+            log_event("reminder_deleted", f"Reminder removed: {r['text']}")
+            return True
+    return False
+
+
+def reminders_view() -> List[Dict[str, Any]]:
+    return [{"id": r["id"], "text": r["text"], "at": r["at"], "time": _hhmm(r["at"])} for r in pending_reminders()]
+
+
+async def _tick_reminders(now: datetime.datetime) -> None:
+    for r in pending_reminders():
+        if now < datetime.datetime.fromisoformat(r["at"]):
+            continue
+        r["done"] = True
+        _save("reminders.json", reminders)
+        set_screen("reminder", r["text"], "Reminder", REMINDER_SCREEN_S)
+        buzz()
+        log_event("timed_reminder", f"Timed reminder: {r['text']}")
+        await say(r["text"], "APPEND")
+
+
+# ---------- daily report (F19), plain counting, no LLM ----------
+
+def daily_report() -> Dict[str, Any]:
+    today = _now().date().isoformat()
+    events = [e for e in timeline if e["ts"].startswith(today)]
+    def count(t: str) -> int:
+        return sum(1 for e in events if e["type"] == t)
+    lines: List[str] = []
+    n = count("reminder")
+    if n:
+        lines.append(f"He was reminded about plans {n} {'time' if n == 1 else 'times'}.")
+    n = count("timed_reminder")
+    if n:
+        lines.append(f"{n} timed {'reminder was' if n == 1 else 'reminders were'} said to him.")
+    made, done, forgot = count("plan"), count("plan_done"), count("nudge")
+    if made or done or forgot:
+        lines.append(f"Plans: {made} made, {done} done, {forgot} possibly forgotten.")
+    # Pair each alert with the next ack to say how it ended.
+    alerts = []
+    for e in events:
+        if e["type"] == "alert":
+            alerts.append([e, None])
+        elif e["type"] == "ack" and alerts and alerts[-1][1] is None:
+            alerts[-1][1] = e
+    for a, end in alerts:
+        reason = a["text"].split(": ", 1)[-1]
+        how = "still open" if end is None else ("false alarm" if "false alarm" in end["text"] else "family went to him")
+        lines.append(f"{_hhmm(a['ts'])} alert: {reason} ({how}).")
+    facts = [e["text"].replace("Remembered: ", "") for e in events if e["type"] == "note"]
+    if facts:
+        lines.append(f"Facts remembered ({len(facts)}): " + "; ".join(facts[-5:]) + ".")
+    if not lines:
+        lines.append("A quiet day. Nothing to report yet.")
+    return {"date": _now().strftime("%A %d %B %Y"), "lines": lines}
 
 
 async def run_loop() -> None:

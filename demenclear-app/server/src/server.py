@@ -267,6 +267,38 @@ async def family_plan_done(body: PlanDoneBody):
     return {"msg": msg, **demen.family_state()}
 
 
+class ReminderBody(BaseModel):
+    text: str
+    in_minutes: Optional[float] = None
+    at: str = ""
+
+
+@router.get("/api/family/report")
+async def family_report():
+    return demen.daily_report()
+
+
+@router.get("/api/family/reminders")
+async def family_reminders():
+    return {"reminders": demen.reminders_view()}
+
+
+@router.post("/api/family/reminder")
+async def family_add_reminder(body: ReminderBody):
+    try:
+        item = demen.add_reminder(body.text, body.in_minutes, body.at)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"reminder": item, "reminders": demen.reminders_view()}
+
+
+@router.delete("/api/family/reminder/{reminder_id}")
+async def family_delete_reminder(reminder_id: int):
+    if not demen.delete_reminder(reminder_id):
+        raise HTTPException(status_code=404, detail="No such pending reminder")
+    return {"reminders": demen.reminders_view()}
+
+
 @router.get("/api/device/state")
 async def device_state():
     return demen.device_state()

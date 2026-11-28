@@ -1,11 +1,13 @@
 "use client";
 
-import { Bell, BellOff, Car, Check, Clock, Phone, TriangleAlert, WifiOff, X } from "lucide-react";
+import { Bell, BellOff, Car, Check, Clock, Phone, Trash2, TriangleAlert, WifiOff, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import "./family.css";
 
 type Plan = { id: number; what: string; who: string; status: string; reminders_sent: number };
 type Entry = { ts: string; type: string; text: string };
+type Reminder = { id: number; text: string; at: string; time: string };
+type Report = { date: string; lines: string[] };
 type FamilyState = {
 	status: "ok" | "nudge" | "alert" | "in_call";
 	headline: string;
@@ -50,6 +52,32 @@ export default function FamilyPage() {
 	const [mounted, setMounted] = useState(false);
 	useEffect(() => setMounted(true), []);
 	const audio = useRef<AudioContext | null>(null);
+	const [report, setReport] = useState<Report | null>(null);
+	const [reminders, setReminders] = useState<Reminder[]>([]);
+	const [remText, setRemText] = useState("");
+	const [remMode, setRemMode] = useState<"in" | "at">("in");
+	const [remMinutes, setRemMinutes] = useState("10");
+	const [remAt, setRemAt] = useState("");
+	const [remMsg, setRemMsg] = useState("");
+
+	const refreshExtras = useCallback(async () => {
+		try {
+			const [rep, rem] = await Promise.all([
+				fetch("/api/family/report", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
+				fetch("/api/family/reminders", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)),
+			]);
+			if (rep) setReport(rep);
+			if (rem) setReminders(rem.reminders ?? []);
+		} catch {
+			// The main poll already shows the offline banner.
+		}
+	}, []);
+
+	useEffect(() => {
+		refreshExtras();
+		const t = setInterval(refreshExtras, 5000);
+		return () => clearInterval(t);
+	}, [refreshExtras]);
 
 	const refresh = useCallback(async () => {
 		try {
@@ -121,6 +149,23 @@ export default function FamilyPage() {
 		const ok = await post("/api/family/contact", { name: name.trim(), relation: relation.trim() });
 		setSaved(ok ? "Saved" : "Could not save");
 		setTimeout(() => setSaved(""), 2000);
+	};
+
+	const addReminder = async (e: React.FormEvent) => {
+		e.preventDefault();
+		const body =
+			remMode === "in"
+				? { text: remText.trim(), in_minutes: Number(remMinutes) }
+				: { text: remText.trim(), at: remAt };
+		const ok = await post("/api/family/reminder", body);
+		setRemMsg(ok ? "Reminder set" : "That did not save. Check the sentence and time.");
+		if (ok) setRemText("");
+		setTimeout(() => setRemMsg(""), 2500);
+		refreshExtras();
+	};
+	const deleteReminder = async (id: number) => {
+		await fetch(`/api/family/reminder/${id}`, { method: "DELETE" });
+		refreshExtras();
 	};
 
 	if (!mounted) return <div className="dc" />;
@@ -205,6 +250,62 @@ export default function FamilyPage() {
 				</section>
 
 				<section className="dc-card">
+					<h2 className="dc-card__title">Reminders</h2>
+					<p className="dc-card__intro">DemenClear says the sentence out loud at that time and shows it on the pendant.</p>
+					<form onSubmit={addReminder}>
+						<div className="dc-field">
+							<label htmlFor="dc-rem-text">What to say</label>
+							<input id="dc-rem-text" className="dc-input" value={remText} onChange={(e) => setRemText(e.target.value)} placeholder="Lunch is ready." autoComplete="off" />
+						</div>
+						<div className="dc-field">
+							<label htmlFor="dc-rem-when">When</label>
+							<div style={{ display: "flex", gap: 8 }}>
+								<select id="dc-rem-when" className="dc-input" style={{ flex: "0 0 auto", width: "auto" }} value={remMode} onChange={(e) => setRemMode(e.target.value as "in" | "at")}>
+									<option value="in">In minutes</option>
+									<option value="at">At a time</option>
+								</select>
+								{remMode === "in" ? (
+									<input className="dc-input" type="number" min="0" inputMode="numeric" aria-label="Minutes from now" value={remMinutes} onChange={(e) => setRemMinutes(e.target.value)} />
+								) : (
+									<input className="dc-input" type="time" aria-label="Time" value={remAt} onChange={(e) => setRemAt(e.target.value)} />
+								)}
+							</div>
+						</div>
+						<div className="dc-form-foot">
+							<button type="submit" className="dc-btn dc-btn--primary dc-btn--large" disabled={!remText.trim() || (remMode === "at" && !remAt)}>
+								Set reminder
+							</button>
+							{remMsg && (
+								<span role="status" className={`dc-saved ${remMsg === "Reminder set" ? "" : "dc-saved--bad"}`}>
+									{remMsg}
+								</span>
+							)}
+						</div>
+					</form>
+					{reminders.length ? (
+						<ul className="dc-list">
+							{reminders.map((r) => (
+								<li key={r.id} className="dc-plan">
+									<div>
+										<p className="dc-plan__what">{r.text}</p>
+										<p className="dc-plan__meta">
+											<Clock size={18} aria-hidden="true" />
+											{r.time}
+										</p>
+									</div>
+									<button type="button" className="dc-btn dc-btn--outline dc-btn--large" onClick={() => deleteReminder(r.id)} aria-label={`Delete reminder: ${r.text}`}>
+										<Trash2 aria-hidden="true" />
+										Delete
+									</button>
+								</li>
+							))}
+						</ul>
+					) : (
+						<p className="dc-empty">No reminders waiting.</p>
+					)}
+				</section>
+
+				<section className="dc-card">
 					<h2 className="dc-card__title">Who is alerted</h2>
 					<p className="dc-card__intro">The person DemenClear tells him it has called when he asks for help.</p>
 					<form onSubmit={saveContact}>
@@ -232,6 +333,22 @@ export default function FamilyPage() {
 							)}
 						</div>
 					</form>
+				</section>
+
+				<section className="dc-card">
+					<h2 className="dc-card__title">Today’s report</h2>
+					{report && <p className="dc-card__intro">{report.date}</p>}
+					{report ? (
+						<ul className="dc-list">
+							{report.lines.map((line) => (
+								<li key={line} className="dc-event">
+									<p className="dc-event__text">{line}</p>
+								</li>
+							))}
+						</ul>
+					) : (
+						<p className="dc-empty">The report needs a backend restart to appear.</p>
+					)}
 				</section>
 
 				<section className="dc-card">
