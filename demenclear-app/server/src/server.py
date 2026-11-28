@@ -293,7 +293,8 @@ async def _ensure_device_agent() -> Optional[str]:
         channel_name=DEVICE_CHANNEL,
         agent_uid=random.randint(10000000, 99999999),
         user_uid=VOICE_UID,
-        string_uid=True,
+        string_uid=os.getenv("DEVICE_STRING_UID", "0") == "1",
+        output_audio_codec=os.getenv("DEVICE_AUDIO_CODEC") or None,
     )
     _device_agent["agent_id"] = result["agent_id"]
     demen.log_event("agent", f"Agent started for the pendant in {DEVICE_CHANNEL}")
