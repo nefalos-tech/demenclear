@@ -261,12 +261,59 @@ class Agent:
             "agent_mode": agent_mode,
         }
 
+    def _bot_app_id(self) -> str:
+        return os.getenv("BOT_APP_ID") or self.app_id
+
+    def _rest_headers(self, channel: str) -> Dict[str, str]:
+        from agora_agent.agentkit.token import generate_convo_ai_token
+        token = generate_convo_ai_token(
+            app_id=self._bot_app_id(), app_certificate=os.getenv("BOT_APP_CERTIFICATE") or self.app_certificate,
+            channel_name=channel or "", uid=0,
+        )
+        return {"Authorization": f"agora token={token}", "Content-Type": "application/json"}
+
+    async def find_bot(self) -> Optional[Dict[str, Any]]:
+        """Find a running agent this server did not start (the Agent Studio bot),
+        with the REST list call. BOT_CHANNEL narrows it to one channel."""
+        import httpx
+        channel = os.getenv("BOT_CHANNEL", "")
+        params = {"state": "2", "limit": "20"}
+        if channel:
+            params["channel"] = channel
+        url = f"https://api.agora.io/api/conversational-ai-agent/v2/projects/{self._bot_app_id()}/agents"
+        async with httpx.AsyncClient(timeout=10) as http:
+            r = await http.get(url, params=params, headers=self._rest_headers(channel))
+        r.raise_for_status()
+        items = (r.json().get("data") or {}).get("list") or []
+        own = set(self._sessions)
+        bots = [i for i in items if i.get("agent_id") not in own]
+        if not bots:
+            return None
+        bots.sort(key=lambda i: i.get("start_ts") or 0, reverse=True)
+        return bots[0]
+
     async def say(self, text: str, priority: str = "APPEND") -> None:
-        """Make the newest running agent speak first (SPEC 7.2)."""
+        """Speak first (SPEC 7.2). Prefer the Agent Studio bot found by REST list;
+        fall back to the newest agent this server started."""
+        bot = None
+        try:
+            bot = await self.find_bot()
+        except Exception as exc:
+            logger.warning("[SAY] bot lookup failed: %s", exc)
+        if bot:
+            import httpx
+            url = (f"https://api.agora.io/api/conversational-ai-agent/v2/projects/"
+                   f"{self._bot_app_id()}/agents/{bot['agent_id']}/speak")
+            async with httpx.AsyncClient(timeout=10) as http:
+                r = await http.post(url, headers=self._rest_headers(bot.get("channel", "")),
+                                    json={"text": text, "priority": priority, "interruptable": True})
+            logger.info("[SAY] bot %s -> %s %s", bot["agent_id"], r.status_code, r.text[:200])
+            r.raise_for_status()
+            return
         agent_id = getattr(self, "current_agent_id", None)
         session = self._sessions.get(agent_id) if agent_id else None
         if session is None:
-            raise RuntimeError("no running agent")
+            raise RuntimeError("no running agent or bot")
         await session.say(text, priority=priority, interruptable=True)
 
     async def stop(self, agent_id: str) -> None:

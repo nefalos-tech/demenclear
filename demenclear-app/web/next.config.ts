@@ -31,6 +31,10 @@ const nextConfig: NextConfig = {
         destination: `${backendUrl}/startAgent`,
       },
       {
+        source: '/api/family/:path*',
+        destination: `${backendUrl}/api/family/:path*`,
+      },
+      {
         source: '/api/stopAgent',
         destination: `${backendUrl}/stopAgent`,
       },

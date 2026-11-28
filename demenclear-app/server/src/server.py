@@ -346,6 +346,14 @@ async def debug_say(text: str = Query(default="This is a test. I can speak first
     return {"ok": ok, "text": text, "agent_id": getattr(agent, "current_agent_id", None)}
 
 
+@router.get("/api/debug/bot")
+async def debug_bot():
+    try:
+        return {"bot": await agent.find_bot()}
+    except Exception as e:
+        return {"bot": None, "error": str(e)}
+
+
 @router.post("/api/debug/reset")
 async def debug_reset():
     demen.state.update({"mode": "NORMAL", "alert_reason": ""})
