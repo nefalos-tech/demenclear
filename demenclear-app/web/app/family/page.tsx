@@ -46,6 +46,9 @@ export default function FamilyPage() {
 	const [relation, setRelation] = useState("");
 	const [saved, setSaved] = useState("");
 	const [monitoring, setMonitoring] = useState(false);
+	// Render only in the browser: the page depends on live server state and audio APIs.
+	const [mounted, setMounted] = useState(false);
+	useEffect(() => setMounted(true), []);
 	const audio = useRef<AudioContext | null>(null);
 
 	const refresh = useCallback(async () => {
@@ -119,6 +122,8 @@ export default function FamilyPage() {
 		setSaved(ok ? "Saved" : "Could not save");
 		setTimeout(() => setSaved(""), 2000);
 	};
+
+	if (!mounted) return <main style={page} />;
 
 	const status = state?.status ?? "ok";
 	const copy = STATUS_COPY[status] ?? STATUS_COPY.ok;
