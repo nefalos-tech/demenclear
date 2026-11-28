@@ -123,7 +123,7 @@ export default function FamilyPage() {
 		setTimeout(() => setSaved(""), 2000);
 	};
 
-	if (!mounted) return <main style={page} />;
+	if (!mounted) return <div className="dc" />;
 
 	const status = state?.status ?? "ok";
 	const copy = STATUS_COPY[status] ?? STATUS_COPY.ok;
